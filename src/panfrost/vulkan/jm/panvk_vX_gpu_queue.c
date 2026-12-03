@@ -350,7 +350,8 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
    }
 
    /* Before submitting: the completion may run before submit_async even returns. */
-   pan_kmod_kbase_sync_submitted(signals, nr_signals);
+   if (nr_signals)
+      pan_kmod_kbase_sync_submitted(signals, nr_signals);
 
    int fence = -1;
    const uint64_t seq = pan_kmod_kbase_submit_async(
