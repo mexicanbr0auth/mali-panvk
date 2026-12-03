@@ -1729,9 +1729,10 @@ pan_kmod_kbase_submit_async(struct pan_kmod_dev *dev, const struct pan_kmod_kbas
       return seq;
    }
 
-   while (q->free_atoms < need)
+   /* The event thread releases atom IDs before running completion callbacks,
+    * so there can be free atoms while all sequence slots are still occupied. */
+   while (q->free_atoms < need || q->nr_open_seq >= ARRAY_SIZE(q->open_seq))
       pthread_cond_wait(&q->cond, &q->lock);
-
 
    /* With GPU atoms, the fence atom gets a record of its own (seq 0, no callback); a fence
     * alone is the submission and completes with it. */
