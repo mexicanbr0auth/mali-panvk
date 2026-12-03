@@ -10,6 +10,8 @@
  */
 
 #include "panvk_wsi.h"
+
+#include "kmod/kbase_kmod.h"
 #include "panvk_instance.h"
 #include "panvk_physical_device.h"
 
@@ -46,16 +48,23 @@ panvk_wsi_init(struct panvk_physical_device *physical_device)
    struct panvk_instance *instance =
       to_panvk_instance(physical_device->vk.instance);
    VkResult result;
+   bool kbase_x11 = false;
+#if defined(VK_USE_PLATFORM_XCB_KHR) || defined(VK_USE_PLATFORM_XLIB_KHR)
+   /* kbase cannot export swapchain BOs as dma-bufs for DRI3. */
+   kbase_x11 = pan_kmod_dev_is_kbase(physical_device->kmod.dev);
+#endif
 
    result = wsi_device_init(&physical_device->wsi_device,
                             panvk_physical_device_to_handle(physical_device),
                             panvk_wsi_proc_addr, &instance->vk.alloc, -1,
                             &instance->drirc.options,
-                            &(struct wsi_device_options){.sw_device = false});
+                            &(struct wsi_device_options){.sw_device = kbase_x11});
    if (result != VK_SUCCESS)
       return result;
 
-   physical_device->wsi_device.supports_modifiers = true;
+   physical_device->wsi_device.supports_modifiers = !kbase_x11;
+   if (kbase_x11)
+      physical_device->wsi_device.disable_unordered_submits = true;
    physical_device->wsi_device.can_present_on_device =
       panvk_can_present_on_device;
 
