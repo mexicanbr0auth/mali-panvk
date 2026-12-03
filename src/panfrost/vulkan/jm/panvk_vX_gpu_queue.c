@@ -84,7 +84,7 @@ panvk_queue_prepare_batch(struct panvk_device *dev, struct panvk_cmd_buffer *cmd
     * by the GPU (e.g. MALLOC_VERTEX_JOB's embedded DRAW section on Valhall v9)
     * without reading back the GPU-modified job header. */
    if (!batch->issued) {
-      if (batch->job_templs.size == 0) {
+      if (!cmdbuf->one_time_submit && batch->job_templs.size == 0) {
          util_dynarray_foreach(&batch->jobs, void *, job) {
             uint32_t sz = panvk_jm_job_size(*job);
             util_dynarray_append(&batch->job_sizes, sz);

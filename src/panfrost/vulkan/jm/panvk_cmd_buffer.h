@@ -135,6 +135,7 @@ struct panvk_cmd_buffer {
 
    /* kbase: the last submission that ran this command buffer (0 if none). */
    uint64_t kbase_seq;
+   bool one_time_submit;
 
    struct panvk_pool desc_pool;
    struct panvk_pool varying_pool;
