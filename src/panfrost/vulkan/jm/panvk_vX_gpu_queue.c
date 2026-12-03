@@ -73,10 +73,9 @@ panvk_jm_job_size(const void *job)
    }
 }
 
-/* What every batch needs before it is (re)submitted: a batch issued before is reset, and the
- * command buffer's descriptors are made GPU-visible. */
+/* Restore descriptors before reusing a batch. The submit path flushes the pool. */
 static void
-panvk_queue_prepare_batch(struct panvk_device *dev, struct panvk_cmd_buffer *cmdbuf,
+panvk_queue_prepare_batch(struct panvk_cmd_buffer *cmdbuf,
                           struct panvk_batch *batch)
 {
    /* Snapshot clean job descriptors and sizes before first submission so
@@ -129,15 +128,7 @@ panvk_queue_prepare_batch(struct panvk_device *dev, struct panvk_cmd_buffer *cmd
 #endif
          }
       }
-
-      /* We don't keep track of BO <-> job relationship, so let's just flush the
-       * whole desc pool for now. */
-      panvk_pool_flush_maps(&cmdbuf->desc_pool);
    }
-
-   /* Flush pending synchronization requests before submitting the job, to
-    * make sure things are GPU-visible. */
-   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
 }
 
 /* A submission that did not complete: say which job stopped it. The job manager writes each
@@ -274,16 +265,22 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
    for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
       struct panvk_cmd_buffer *cmdbuf = d->cmdbufs[j];
 
+      bool restored = false;
       list_for_each_entry(struct panvk_batch, batch, &cmdbuf->batches, node) {
-         panvk_queue_prepare_batch(dev, cmdbuf, batch);
-
          /* More than one submission takes: send what there is, the rest runs after it. */
          if (nr_atoms + 2 > PAN_KMOD_KBASE_MAX_ATOMS) {
+            if (restored) {
+               panvk_pool_flush_maps(&cmdbuf->desc_pool);
+               restored = false;
+            }
             if (!pan_kmod_kbase_submit_async(dev->kmod.dev, atoms, nr_atoms, NULL,
                                              panvk_kbase_chunk_done, queue))
                p_atomic_set(&queue->kbase_failed, 1);
             nr_atoms = 0;
          }
+
+         restored |= batch->issued;
+         panvk_queue_prepare_batch(cmdbuf, batch);
 
          /* The vertex/tiler atom waits for the one before it and for the last fragment atom
           * that read its tiler heap, so it runs while the previous batch's fragment atom still
@@ -344,6 +341,9 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
          batch->issued = true;
       }
 
+      if (restored)
+         panvk_pool_flush_maps(&cmdbuf->desc_pool);
+
       /* A barrier at the end of the command buffer reaches into the next one. */
       if (cmdbuf->pending_frag_wait)
          queue->kbase_frag_wait = true;
@@ -388,7 +388,10 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
       to_panvk_physical_device(dev->vk.physical);
    ASSERTED int ret;
 
-   panvk_queue_prepare_batch(dev, cmdbuf, batch);
+   panvk_queue_prepare_batch(cmdbuf, batch);
+   if (batch->issued)
+      panvk_pool_flush_maps(&cmdbuf->desc_pool);
+   pan_kmod_flush_bo_map_syncs(dev->kmod.dev);
 
    /* kbase takes the whole frame in one submission: a vertex/tiler atom and a fragment atom that
     * depends on it, which is the shape the vendor driver was captured producing for a triangle.
