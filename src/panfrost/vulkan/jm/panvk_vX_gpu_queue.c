@@ -173,6 +173,15 @@ struct panvk_kbase_done {
    uint32_t *signals;
 };
 
+static void
+panvk_kbase_chunk_done(void *data, bool ok)
+{
+   struct panvk_gpu_queue *queue = data;
+
+   if (!ok)
+      p_atomic_set(&queue->kbase_failed, 1);
+}
+
 /* On the kmod's event thread, when every atom of the submission has reported. The command
  * buffers cannot have been reset or freed yet: they are pending until the signals below. */
 static void
@@ -182,6 +191,7 @@ panvk_kbase_submit_done(void *data, bool ok)
    struct panvk_device *dev = to_panvk_device(d->queue->vk.base.device);
 
    if (!ok) {
+      p_atomic_set(&d->queue->kbase_failed, 1);
       mesa_loge("panvk: the kbase submission did not complete");
       panvk_kbase_report_faults(dev, d->cmdbufs, d->nr_cmdbufs);
    }
@@ -267,8 +277,9 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
 
          /* More than one submission takes: send what there is, the rest runs after it. */
          if (nr_atoms + 2 > PAN_KMOD_KBASE_MAX_ATOMS) {
-            if (!pan_kmod_kbase_submit_async(dev->kmod.dev, atoms, nr_atoms, NULL, NULL, NULL))
-               mesa_loge("panvk: the kbase submission was refused");
+            if (!pan_kmod_kbase_submit_async(dev->kmod.dev, atoms, nr_atoms, NULL,
+                                             panvk_kbase_chunk_done, queue))
+               p_atomic_set(&queue->kbase_failed, 1);
             nr_atoms = 0;
          }
 
@@ -342,13 +353,16 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
    int fence = -1;
    const uint64_t seq = pan_kmod_kbase_submit_async(
       dev->kmod.dev, atoms, nr_atoms, nr_signals ? &fence : NULL, panvk_kbase_submit_done, d);
-   if (refresh)
-      panvk_per_arch(bc_emu_refresh_end)(dev, refresh, NULL, seq);
    if (!seq) {
-      /* Signal anyway, so nothing waits forever on work that was never sent. */
+      /* Earlier chunks may still access these command buffers. */
+      pan_kmod_kbase_wait_seq(dev->kmod.dev, 0);
       panvk_kbase_submit_done(d, false);
+      if (refresh)
+         panvk_per_arch(bc_emu_refresh_end)(dev, refresh, NULL, 0);
       return;
    }
+   if (refresh)
+      panvk_per_arch(bc_emu_refresh_end)(dev, refresh, NULL, seq);
 
    pan_kmod_kbase_sync_attach_fd(signals, nr_signals, fence);
    if (fence >= 0)
@@ -406,7 +420,8 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
          /* kbase_submit below blocks until every atom has reported, so this is the first moment
           * the emulation's output buffer can be read back honestly. */
          const float *p = panvk_gs_dbg_pos_cpu;
-         pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms);
+         if (!pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms))
+            p_atomic_set(&queue->kbase_failed, 1);
          fprintf(stderr, "[GSDUMP] out_pos cpu=%p gpu=0x%" PRIx64 " verts=%u\n",
                  panvk_gs_dbg_pos_cpu, panvk_gs_dbg_pos_gpu, panvk_gs_dbg_pos_verts);
          for (uint32_t v = 0; v < panvk_gs_dbg_pos_verts && v < 8; v++)
@@ -432,8 +447,9 @@ panvk_queue_submit_batch(struct panvk_gpu_queue *queue,
             fprintf(stderr, "\n");
          }
          panvk_gs_dbg_pos_cpu = NULL;
-      } else if (nr_atoms && !pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms))
-         mesa_loge("panvk: the kbase submission did not complete");
+      } else if (nr_atoms && !pan_kmod_kbase_submit(dev->kmod.dev, atoms, nr_atoms)) {
+         p_atomic_set(&queue->kbase_failed, 1);
+      }
 
       /* The GPU is finished by the time we get here, so anything read back on the CPU has to see
        * what it wrote. */
@@ -716,6 +732,8 @@ panvk_per_arch(gpu_queue_submit)(struct vk_queue *vk_queue, struct vk_queue_subm
          panvk_queue_submit_batch(queue, cmdbuf, batch, bos, nr_bos, in_fences,
                                   nr_in_fences);
 
+         if (panvk_per_arch(gpu_queue_check_status)(vk_queue) != VK_SUCCESS)
+            return VK_ERROR_DEVICE_LOST;
          panvk_signal_event_syncobjs(queue, batch);
       }
    }
@@ -792,6 +810,15 @@ void panvk_per_arch(destroy_gpu_queue)(struct vk_queue *vk_queue)
 VkResult
 panvk_per_arch(gpu_queue_check_status)(struct vk_queue *vk_queue)
 {
+   struct panvk_gpu_queue *queue = container_of(vk_queue, struct panvk_gpu_queue, vk);
+
+   if (p_atomic_read(&queue->kbase_failed)) {
+      struct panvk_device *dev = to_panvk_device(vk_queue->base.device);
+      /* Drain callbacks before the application can tear down command buffers. */
+      pan_kmod_kbase_wait_seq(dev->kmod.dev, 0);
+      return vk_queue_set_lost(vk_queue, "kbase JM submission failed");
+   }
+
    return VK_SUCCESS;
 }
 
