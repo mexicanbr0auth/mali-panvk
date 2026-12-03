@@ -475,12 +475,88 @@ panvk_per_arch(cmd_init_poly_heap)(struct panvk_cmd_buffer *cmdbuf,
    return VK_SUCCESS;
 }
 
+static uint32_t
+panvk_jm_job_size(const void *job)
+{
+   const uint32_t *w = job;
+   uint32_t job_type = (w[4] >> 1) & 0x7f;
+
+   switch (job_type) {
+   case MALI_JOB_TYPE_NULL:
+      return pan_size(JOB_HEADER);
+   case MALI_JOB_TYPE_WRITE_VALUE:
+      return pan_size(WRITE_VALUE_JOB);
+   case MALI_JOB_TYPE_CACHE_FLUSH:
+      return pan_size(CACHE_FLUSH_JOB);
+   case MALI_JOB_TYPE_COMPUTE:
+      return pan_size(COMPUTE_JOB);
+   case MALI_JOB_TYPE_FRAGMENT:
+      return pan_size(FRAGMENT_JOB);
+   case MALI_JOB_TYPE_TILER:
+      return pan_size(TILER_JOB);
+#if PAN_ARCH >= 9
+   case MALI_JOB_TYPE_MALLOC_VERTEX:
+      return pan_size(MALLOC_VERTEX_JOB);
+   case MALI_JOB_TYPE_FULLSCREEN:
+      return pan_size(FULLSCREEN_JOB);
+#else
+   case MALI_JOB_TYPE_VERTEX:
+      return pan_size(COMPUTE_JOB);
+#endif
+   default:
+      return pan_size(JOB_HEADER);
+   }
+}
+
+/* Keep the pristine descriptors before the GPU can write back into them. */
+static bool
+panvk_capture_batch_jobs(struct panvk_batch *batch)
+{
+   unsigned count = util_dynarray_num_elements(&batch->jobs, void *);
+   if (!count)
+      return true;
+
+   uint32_t *sizes = util_dynarray_resize(&batch->job_sizes, uint32_t, count);
+   if (!sizes)
+      return false;
+
+   unsigned total = 0;
+   unsigned index = 0;
+   util_dynarray_foreach(&batch->jobs, void *, job) {
+      uint32_t size = panvk_jm_job_size(*job);
+      if (size > UINT_MAX - total)
+         return false;
+      sizes[index++] = size;
+      total += size;
+   }
+
+   uint8_t *dst = util_dynarray_resize_bytes(&batch->job_templs, total, 1);
+   if (!dst)
+      return false;
+
+   util_dynarray_foreach(&batch->jobs, void *, job) {
+      memcpy(dst, *job, *sizes);
+      dst += *sizes++;
+   }
+
+   return true;
+}
+
 VKAPI_ATTR VkResult VKAPI_CALL
 panvk_per_arch(EndCommandBuffer)(VkCommandBuffer commandBuffer)
 {
    VK_FROM_HANDLE(panvk_cmd_buffer, cmdbuf, commandBuffer);
 
    panvk_per_arch(cmd_close_batch)(cmdbuf);
+
+   if (!cmdbuf->one_time_submit && !vk_command_buffer_has_error(&cmdbuf->vk)) {
+      list_for_each_entry(struct panvk_batch, batch, &cmdbuf->batches, node) {
+         if (!panvk_capture_batch_jobs(batch)) {
+            vk_command_buffer_set_error(&cmdbuf->vk, VK_ERROR_OUT_OF_HOST_MEMORY);
+            break;
+         }
+      }
+   }
 
    panvk_pool_flush_maps(&cmdbuf->desc_pool);
 
