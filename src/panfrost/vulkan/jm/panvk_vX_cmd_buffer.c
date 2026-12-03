@@ -523,6 +523,7 @@ panvk_reset_cmdbuf(struct vk_command_buffer *vk_cmdbuf,
       container_of(vk_cmdbuf, struct panvk_cmd_buffer, vk);
 
    vk_command_buffer_reset(&cmdbuf->vk);
+   cmdbuf->kbase_seq = 0;
 
    list_for_each_entry_safe(struct panvk_batch, batch, &cmdbuf->batches, node) {
       list_del(&batch->node);
