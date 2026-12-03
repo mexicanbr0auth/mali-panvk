@@ -249,15 +249,17 @@ panvk_queue_submit_kbase_chain(struct panvk_gpu_queue *queue, struct vk_queue_su
       signals[i] = d->signals[i] = vk_sync_as_drm_syncobj(submit->signals[i].sync)->syncobj;
    }
 
+   uint64_t last_seq = 0;
    for (uint32_t j = 0; j < nr_cmdbufs; ++j) {
       d->cmdbufs[j] = refresh && j == 0 ? refresh
                       : container_of(submit->command_buffers[j - (refresh ? 1 : 0)],
                                      struct panvk_cmd_buffer, vk);
-      /* Its batches are reset below if they ran before, which must not happen under a GPU still
-       * running the previous submission of it (simultaneous use). */
-      if (d->cmdbufs[j]->kbase_seq)
-         pan_kmod_kbase_wait_seq(dev->kmod.dev, d->cmdbufs[j]->kbase_seq);
+      last_seq = MAX2(last_seq, d->cmdbufs[j]->kbase_seq);
    }
+
+   /* Waiting for the largest sequence also drains every earlier sequence. */
+   if (last_seq)
+      pan_kmod_kbase_wait_seq(dev->kmod.dev, last_seq);
 
    /* A wait the GPU has to keep (the CPU waited only for it to be submitted, see
     * gpu_queue_submit): it covers the fragment atoms unless its second scope is fragment-only. */
