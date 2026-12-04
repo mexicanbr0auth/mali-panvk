@@ -1869,21 +1869,27 @@ x11_present_to_x11_sw(struct x11_swapchain *chain, uint32_t image_index)
    assert(!chain->base.image_info.explicit_sync);
    struct x11_image *image = &chain->images[image_index];
 
-   /* Begin querying this before submitting the frame for improved async performance.
-    * In this _sw() mode we're expecting network round-trip delay, not just UNIX socket delay. */
-   xcb_get_geometry_cookie_t geom_cookie = xcb_get_geometry(chain->conn, chain->window);
+   const uint32_t stride = image->base.row_pitches[0];
+   const uint32_t max_request_words = xcb_get_maximum_request_length(chain->conn);
+   const uint64_t max_request_bytes = (uint64_t)max_request_words * 4;
+   /* BIG-REQUESTS may add one word to the PutImage header. */
+   const unsigned header_bytes = sizeof(xcb_put_image_request_t) + 4;
+   if (!stride || stride % 4 || stride / 4 > UINT16_MAX ||
+       max_request_bytes < header_bytes + (uint64_t)stride)
+      return VK_ERROR_SURFACE_LOST_KHR;
 
+   const uint32_t rows_per_request =
+      MIN2(max_request_bytes - header_bytes, UINT32_MAX) / stride;
+
+   /* Begin querying this before submitting the frame for improved async performance. */
+   xcb_get_geometry_cookie_t geom_cookie = xcb_get_geometry(chain->conn, chain->window);
    xcb_void_cookie_t cookie;
-   void *myptr = image->base.cpu_map;
-   size_t hdr_len = sizeof(xcb_put_image_request_t);
-   int stride_b = image->base.row_pitches[0];
-   size_t size = (hdr_len + stride_b * chain->extent.height) >> 2;
-   uint64_t max_req_len = xcb_get_maximum_request_length(chain->conn);
+   const uint8_t *pixels = image->base.cpu_map;
 
    if (image->rectangle_count > 0) {
       for (int i = 0; i < image->rectangle_count; i++) {
          xcb_rectangle_t rect = chain->images[image_index].rects[i];
-         const uint8_t *data = (const uint8_t*)myptr + (rect.y * stride_b) + (rect.x * 4);
+         const uint8_t *data = pixels + ((size_t)rect.y * stride) + (rect.x * 4);
          for (int j = 0; j < rect.height; j++) {
             cookie = xcb_put_image(chain->conn, XCB_IMAGE_FORMAT_Z_PIXMAP,
                                    chain->window, chain->gc,
@@ -1894,36 +1900,18 @@ x11_present_to_x11_sw(struct x11_swapchain *chain, uint32_t image_index)
                                    rect.width * 4,
                                    data);
             xcb_discard_reply(chain->conn, cookie.sequence);
-            data += stride_b;
+            data += stride;
          }
       }
-   } else if (size < max_req_len) {
-      cookie = xcb_put_image(chain->conn, XCB_IMAGE_FORMAT_Z_PIXMAP,
-                             chain->window,
-                             chain->gc,
-                             image->base.row_pitches[0] / 4,
-                             chain->extent.height,
-                             0,0,0,chain->depth,
-                             image->base.row_pitches[0] * chain->extent.height,
-                             image->base.cpu_map);
-      xcb_discard_reply(chain->conn, cookie.sequence);
    } else {
-      int num_lines = ((max_req_len << 2) - hdr_len) / stride_b;
-      int y_start = 0;
-      int y_todo = chain->extent.height;
-      while (y_todo) {
-         int this_lines = MIN2(num_lines, y_todo);
+      for (uint32_t y = 0; y < chain->extent.height;) {
+         uint32_t rows = MIN2(rows_per_request, chain->extent.height - y);
          cookie = xcb_put_image(chain->conn, XCB_IMAGE_FORMAT_Z_PIXMAP,
-                                chain->window,
-                                chain->gc,
-                                image->base.row_pitches[0] / 4,
-                                this_lines,
-                                0,y_start,0,chain->depth,
-                                this_lines * stride_b,
-                                (const uint8_t *)myptr + (y_start * stride_b));
+                                chain->window, chain->gc,
+                                stride / 4, rows, 0, y, 0, chain->depth,
+                                rows * stride, pixels + (size_t)y * stride);
          xcb_discard_reply(chain->conn, cookie.sequence);
-         y_start += this_lines;
-         y_todo -= this_lines;
+         y += rows;
       }
    }
 
