@@ -2540,8 +2540,9 @@ x11_manage_present_queue(void *state)
 
       VkPresentModeKHR present_mode = chain->images[image_index].present_mode;
 
-      /* Not necessary to block when we have explicit sync */
+      /* Common WSI already waited for the software swapchain's blit. */
       bool need_fence_wait =
+            !chain->base.sw &&
             x11_needs_wait_for_fences(chain->base.wsi, wsi_conn, present_mode) &&
             !chain->base.image_info.explicit_sync;
 
