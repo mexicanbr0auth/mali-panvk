@@ -1,5 +1,9 @@
 # PanVK for Mali on kbase
 
+This fork adds Mali-G57 JM fixes and a Termux:X11 presentation path.
+See [validation on the Galaxy A07](docs/g57-validation.md) for the changes,
+test environment, and benchmark comparison.
+
 A port of Mesa's PanVK Vulkan driver to Arm Mali GPUs on stock Android, based on Mesa
 27.0.0-devel. It runs on the kernel driver the phone already has (Arm's kbase, `/dev/mali0`), so it
 needs no root and no custom kernel.
