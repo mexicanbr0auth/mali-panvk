@@ -71,10 +71,10 @@ def main():
         'schemaVersion': 1,
         # Launchers (Winlator, Bannerlator) install a driver into a directory named after this:
         # no path separators, or the install is left behind as "tmp".
-        'name': 'PanVK Mali Bifrost and Valhall (kbase) (Mesa %s%s)' % (mesa_version, suffix),
-        'description': 'PanVK for Mali Bifrost and Valhall GPUs on the stock Arm kbase kernel '
-                       'driver, based on Mesa %s.' % mesa_version,
-        'author': 'JimVulkan',
+        'name': 'FlareVK for Mali (Mesa %s%s)' % (mesa_version, suffix),
+        'description': 'FlareVK for Arm Mali GPUs on kbase, based on JimVulkan/mali-panvk '
+                       'and Mesa %s.' % mesa_version,
+        'author': 'FlareVK contributors',
         'packageVersion': count,
         'vendor': 'Mesa',
         'driverVersion': vulkan,
@@ -83,7 +83,7 @@ def main():
     }
 
     os.makedirs(out_dir, exist_ok=True)
-    zip_path = os.path.join(out_dir, 'mali-panvk-%s%s.zip' % (mesa_version, suffix))
+    zip_path = os.path.join(out_dir, 'flarevk-%s%s.zip' % (mesa_version, suffix))
     with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED) as z:
         z.writestr('meta.json', json.dumps(meta, indent=2) + '\n')
         z.write(lib, 'libvulkan_panfrost.so')

@@ -1,8 +1,14 @@
-# PanVK for Mali on kbase
+# FlareVK
 
-This fork adds Mali-G57 JM fixes and a Termux:X11 presentation path.
+FlareVK is a fork of [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk)
+for Arm Mali GPUs on Android. The current focus is performance and driver
+correctness, starting with the Mali-G57 JM path. Performance changes are
+evaluated with repeatable comparisons, and fixes are checked against
+reproductions on the target device.
+
 See [validation on the Galaxy A07](docs/g57-validation.md) for the changes,
-test environment, and benchmark comparison.
+test environment, and benchmark comparison. The Termux:X11 build and the
+Android emulator package have separate presentation paths.
 
 A port of Mesa's PanVK Vulkan driver to Arm Mali GPUs on stock Android, based on Mesa
 27.0.0-devel. It runs on the kernel driver the phone already has (Arm's kbase, `/dev/mali0`), so it

@@ -1,6 +1,6 @@
 # Mali-G57 validation on the Galaxy A07
 
-This fork builds on [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) at
+FlareVK builds on [JimVulkan/mali-panvk](https://github.com/JimVulkan/mali-panvk) at
 `58f2c55`. The first test release uses source commit `2324e4a` and targets
 Android ARM64 devices with the stock Mali kbase kernel driver.
 
